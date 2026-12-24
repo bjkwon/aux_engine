@@ -10,12 +10,12 @@ Cfunction make_play_builtin(fGate fp)
 	ft.func = fp;
 	ft.alwaysstatic = false;
 	ft.desc_arg_req = { "audio_or_handle" };
-	ft.desc_arg_opt = { "audio_or_repeat", "repeat" };
-	ft.defaultarg = { CVar(1.), CVar(1.) };
-	for (int i = 0; i < 3; ++i)
+	ft.desc_arg_opt = { "audio_or_repeat", "repeat_or_callback", "user" };
+	ft.defaultarg = { CVar(1.), CVar(1.), CVar() };
+	for (int i = 0; i < 4; ++i)
 		ft.allowed_arg_types.push_back({ 0xFFFF });
 	ft.narg1 = 1;
-	ft.narg2 = 3;
+	ft.narg2 = 4;
 	return ft;
 }
 
@@ -273,8 +273,34 @@ void _play(AuxScope* past, const AstNode* pnode, const vector<CVar>& args)
 	int actualCount = 0;
 	for (const AstNode* an = first_arg_node(pnode); an; an = an->next)
 		++actualCount;
-	if (actualCount <= 0 || actualCount > 3)
+	if (actualCount <= 0 || actualCount > 4)
 		throw exception_etc(*past, pnode, "play() requires an audio object.").raise();
+
+	// The third argument is numeric in the existing play(handle,audio,repeat) form.
+	if (actualCount >= 3 && is_audio_value(past->Sig) && args.size() >= static_cast<size_t>(actualCount - 1) && args[1].IsString()) {
+		const auto start = past->pEnv->callback_start;
+		if (!start || past->Sig.progressive)
+			throw exception_etc(*past, pnode, "Playback callbacks require a supported backend and buffered audio.").raise();
+		const string name = args[1].str();
+		if (!ISSCALARG(args[0].type()) || !(args[0].value() >= 1 && args[0].value() <= 2147483647) ||
+		    std::floor(args[0].value()) != args[0].value())
+			throw exception_etc(*past, pnode, "Callback interval must be a positive integer in ms.").raise();
+		string error;
+		if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != string::npos ||
+		    !past->ReadUDF(error, name))
+			throw exception_etc(*past, pnode, error.empty() ? "Playback callback UDF not found: " + name : error).raise();
+		const CVar audio = past->Sig;
+		const auto id = next_playback_handle_id();
+		const AuxObj user = actualCount == 4 ? reinterpret_cast<AuxObj>(&args[2]) : nullptr;
+		const auxPlaybackCallbackSpec spec{static_cast<int>(args[0].value()), name, aux_create_playback_callback(user)};
+		if (!start(past->pEnv->playback_backend.userdata, id, reinterpret_cast<AuxObj>(&audio), spec, error))
+			throw exception_etc(*past, pnode, error.empty() ? "Playback callback start failed." : error).raise();
+		set_playback_handle_result(past->Sig, id, audio_sample_rate(audio), audio_duration_ms(audio), 1);
+		return;
+	}
+
+	if (actualCount > 3)
+		throw exception_etc(*past, pnode, "Expected play(audio, interval_ms, callback_name, user).").raise();
 
 	if (!parsed_ok) {
 		vector<const CVar*> receiverFirst;

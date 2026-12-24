@@ -143,7 +143,7 @@ static CVar make_audio_cvar_from_payload(const auxRecordCallbackPayload& payload
     return out;
 }
 
-struct RecordCallbackSessionState {
+struct AudioCallbackSessionState {
     string callback_name;
     AstNode* callback_func = nullptr;
     CVar input_state;
@@ -151,7 +151,7 @@ struct RecordCallbackSessionState {
     vector<CVar> output_states;
 };
 
-static map<AuxScope*, map<uint64_t, RecordCallbackSessionState>> g_record_callback_sessions;
+static map<AuxScope*, map<uint64_t, AudioCallbackSessionState>> g_record_callback_sessions;
 
 static bool is_reserved_record_handle_member_name(const string& name)
 {
@@ -909,43 +909,29 @@ int aux_update_runtime_handle_members(auxContext* ctx, uint64_t handle_id, const
     return updated ? 0 : 1;
 }
 
-int aux_invoke_record_callback(auxContext** ctx,
-    uint64_t session_id,
-    const string& callback_name,
-    const auxRecordCallbackPayload& payload,
-    const auxConfig& cfg,
-    string& preview_or_error)
+struct auxPlaybackCallbackState : AudioCallbackSessionState {};
+
+std::shared_ptr<auxPlaybackCallbackState> aux_create_playback_callback(AuxObj user)
 {
-    if (!ctx || !*ctx)
-        return 1;
-    AuxScope* frame = reinterpret_cast<AuxScope*>(*ctx);
-    if (!frame || !frame->pEnv) {
-        preview_or_error = "AUX engine is not initialized.";
-        return 1;
-    }
-    if (callback_name.empty()) {
-        preview_or_error = "Callback name is empty.";
-        return 1;
-    }
-    if (session_id == 0) {
-        preview_or_error = "Callback session id is invalid.";
-        return 1;
-    }
-    if (payload.num_channels < 1 || payload.num_channels > 2) {
-        preview_or_error = "Record callback payload has unsupported channel count.";
-        return 1;
-    }
+    auto state = std::make_shared<auxPlaybackCallbackState>();
+    if (user) state->input_state.strut["user"] = *asCVar(user);
+    return state;
+}
 
-    RecordCallbackSessionState& session = g_record_callback_sessions[frame][session_id];
-
+static int invoke_audio_callback(auxContext** ctx, AudioCallbackSessionState& session,
+    const string& callback_name, const auxRecordCallbackPayload& payload, string& preview_or_error,
+    bool playback)
+{
+    auto* frame = reinterpret_cast<AuxScope*>(*ctx);
     if (session.callback_name.empty())
         session.callback_name = callback_name;
     else if (session.callback_name != callback_name) {
-        session = RecordCallbackSessionState{};
+        session = AudioCallbackSessionState{};
         session.callback_name = callback_name;
     }
 
-    if (!session.callback_func) {
+    // Playback can span UDF cache invalidation between timer ticks.
+    if (playback || !session.callback_func) {
         string estr;
         session.callback_func = frame->ReadUDF(estr, callback_name);
         if (!session.callback_func) {
@@ -985,7 +971,15 @@ int aux_invoke_record_callback(auxContext** ctx,
             session.output_names.clear();
             for (AstNode* pf = pOutParam; pf; pf = pf->next) {
                 if (!pf->str) continue;
-                if (is_reserved_record_handle_member_name(pf->str)) {
+                static const set<string> playback_members = {
+                    "fs", "dur", "prog", "active", "paused", "repeat_left",
+                    "underflow_count", "underflow_duration"
+                };
+                if (playback && playback_members.count(pf->str)) {
+                    preview_or_error = "Reserved playback output: " + string(pf->str);
+                    return 1;
+                }
+                if (!playback && is_reserved_record_handle_member_name(pf->str)) {
                     preview_or_error = "Record callback output name '" + string(pf->str) + "' is reserved by recording handles.";
                     return 1;
                 }
@@ -993,7 +987,7 @@ int aux_invoke_record_callback(auxContext** ctx,
                 session.output_names.push_back(pf->str);
             }
         } else {
-            preview_or_error = "Record callback UDF output should be a vector declaration.";
+            preview_or_error = string(playback ? "Playback" : "Record") + " callback UDF output should be a vector declaration.";
             return 1;
         }
     }
@@ -1009,7 +1003,7 @@ int aux_invoke_record_callback(auxContext** ctx,
             input_name = p->str;
     }
     if (nargin_expected > 1) {
-        preview_or_error = "Record callback UDF expects too many input arguments.";
+        preview_or_error = string(playback ? "Playback" : "Record") + " callback UDF expects too many input arguments.";
         return 1;
     }
     if (!input_name.empty()) {
@@ -1056,6 +1050,37 @@ int aux_invoke_record_callback(auxContext** ctx,
     }
 }
 
+int aux_invoke_record_callback(auxContext** ctx,
+    uint64_t session_id,
+    const string& callback_name,
+    const auxRecordCallbackPayload& payload,
+    const auxConfig& cfg,
+    string& preview_or_error)
+{
+    if (!ctx || !*ctx)
+        return 1;
+    AuxScope* frame = reinterpret_cast<AuxScope*>(*ctx);
+    if (!frame || !frame->pEnv) {
+        preview_or_error = "AUX engine is not initialized.";
+        return 1;
+    }
+    if (callback_name.empty()) {
+        preview_or_error = "Callback name is empty.";
+        return 1;
+    }
+    if (session_id == 0) {
+        preview_or_error = "Callback session id is invalid.";
+        return 1;
+    }
+    if (payload.num_channels < 1 || payload.num_channels > 2) {
+        preview_or_error = "Record callback payload has unsupported channel count.";
+        return 1;
+    }
+
+    return invoke_audio_callback(ctx, g_record_callback_sessions[frame][session_id], callback_name,
+                                 payload, preview_or_error, false);
+}
+
 namespace {
 bool attach_runtime_handle_member_recursive(CVar& value, uint64_t handle_id, const string& member_name, const CVar& member_value)
 {
@@ -1077,6 +1102,45 @@ bool attach_runtime_handle_member_recursive(CVar& value, uint64_t handle_id, con
     return updated;
 }
 } // namespace
+
+int aux_invoke_playback_callback(auxContext* ctx, uint64_t id, const auxPlaybackCallbackSpec& spec,
+    const auxPlaybackCallbackPayload& payload,
+    map<uint64_t, AuxObj>& graphics, string& error)
+{
+    graphics.clear();
+    const auto& state = spec.state;
+    const auto& name = spec.name;
+    auto* frame = reinterpret_cast<AuxScope*>(ctx);
+    if (!frame || !frame->pEnv || !id || !state || name.empty() || payload.sample_rate <= 0 ||
+        payload.num_channels < 1 || payload.num_channels > 2 || payload.interleaved.size() % payload.num_channels ||
+        payload.position < 0 || payload.position > payload.total || payload.callback_index < 0) {
+        error = "Invalid playback callback payload.";
+        return 1;
+    }
+    auto& fields = state->input_state.strut;
+    fields["position"].SetValue(payload.position);
+    fields["total"].SetValue(payload.total);
+    fields["done"].SetValue(payload.done ? 1.0 : 0.0);
+    try {
+        const int status = invoke_audio_callback(&ctx, *state, name, payload, error, true);
+        if (status) return status;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return 1;
+    } catch (AuxScope_exception e) {
+        error = e.getErrMsg();
+        return 1;
+    }
+    for (size_t i = 0; i < state->output_names.size(); ++i) {
+        const auto& value = state->output_states[i];
+        if (value.IsHandle() && value.nSamples == 1 && value.value() > 0 &&
+            value.value() < static_cast<double>(UINT64_MAX) && !value.strut.count("active"))
+            graphics[static_cast<uint64_t>(value.value())] = reinterpret_cast<AuxObj>(&value);
+        for (auto& entry : frame->Vars)
+            attach_runtime_handle_member_recursive(entry.second, id, state->output_names[i], value);
+    }
+    return 0;
+}
 
 int aux_attach_record_callback_outputs_to_handle(auxContext* ctx, uint64_t session_id, uint64_t handle_id)
 {
@@ -1535,6 +1599,12 @@ int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& back
 
 int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend, auxStreamStartHook stream_start)
 {
+    return aux_install_playback_backend(ctx, backend, stream_start, nullptr);
+}
+
+int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend,
+    auxStreamStartHook stream_start, auxPlaybackCallbackStartHook callback_start)
+{
     AuxScope* frame = reinterpret_cast<AuxScope*>(ctx);
     if (!ctx || !frame->pEnv) {
         return 1;
@@ -1544,6 +1614,7 @@ int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& back
     }
     frame->pEnv->playback_backend = backend;
     frame->pEnv->stream_start = stream_start;
+    frame->pEnv->callback_start = callback_start;
     return 0;
 }
 
@@ -1555,6 +1626,7 @@ int aux_clear_playback_backend(auxContext* ctx)
     }
     frame->pEnv->playback_backend = auxPlaybackBackend{};
     frame->pEnv->stream_start = nullptr;
+    frame->pEnv->callback_start = nullptr;
     return 0;
 }
 

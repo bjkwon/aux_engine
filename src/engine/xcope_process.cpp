@@ -123,6 +123,7 @@ CVar* AuxScope::start_deferred(const AstNode* lhs, const AstNode* rhs, bool prog
 	env->graphics_backend = pEnv->graphics_backend;
 	env->playback_backend = pEnv->playback_backend;
 	env->stream_start = pEnv->stream_start;
+	env->callback_start = pEnv->callback_start;
 	env->native_module_functions = pEnv->native_module_functions;
 	env->native_module_aliases = pEnv->native_module_aliases;
 	// The launching runtime owns these libraries until all workers have joined.

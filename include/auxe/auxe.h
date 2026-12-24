@@ -332,6 +332,24 @@ AUXE_API int aux_graphics_notify(auxContext* ctx, const auxGraphicsEvent& event,
 AUXE_API int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend);
 using auxStreamStartHook = int(*)(void* userdata, uint64_t handle_id, const string& path_or_url, string& errstr);
 AUXE_API int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend, auxStreamStartHook stream_start);
+struct auxPlaybackCallbackState;
+struct auxPlaybackCallbackSpec {
+    int interval_ms;
+    string name;
+    std::shared_ptr<auxPlaybackCallbackState> state;
+};
+AUXE_API std::shared_ptr<auxPlaybackCallbackState> aux_create_playback_callback(AuxObj user = nullptr);
+using auxPlaybackCallbackStartHook = int(*)(void*, uint64_t, AuxObj, const auxPlaybackCallbackSpec&, string& error);
+AUXE_API int aux_install_playback_backend(auxContext*, const auxPlaybackBackend&, auxStreamStartHook, auxPlaybackCallbackStartHook);
+struct auxPlaybackCallbackPayload : auxRecordCallbackPayload {
+    int position = 0; // processed frames, exclusive
+    int total = 0;
+    bool done = false;
+};
+// Keep one state per session. Graphics objects are borrowed until the next invocation.
+AUXE_API int aux_invoke_playback_callback(auxContext* ctx, uint64_t id, const auxPlaybackCallbackSpec& spec,
+    const auxPlaybackCallbackPayload& payload,
+    map<uint64_t, AuxObj>& graphics, string& error);
 AUXE_API int aux_clear_playback_backend(auxContext* ctx);
 AUXE_API bool aux_has_playback_backend(auxContext* ctx);
 AUXE_API int aux_update_runtime_handle_members(auxContext* ctx, uint64_t handle_id, const map<string, double>& members);

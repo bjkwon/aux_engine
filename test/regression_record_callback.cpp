@@ -361,9 +361,80 @@ static bool case_reserved_output_name_rejected(std::string& err) {
   return true;
 }
 
+static bool case_playback_callback(std::string& err) {
+  Session s("playback");
+  if (!s.ok()) { err = s.err; return false; }
+  if (!write_file(s.dir / "playprobe.aux",
+                  "function [received,last,ended] = playprobe(in)\n"
+                  "if in.?index == 0\n"
+                  "    received = in.user\n"
+                  "else\n"
+                  "    received += length(in.?data)\n"
+                  "end\n"
+                  "last = in.position\n"
+                  "ended = in.done\n", err) || !define_register(s, "playprobe")) return false;
+
+  struct Probe {
+    uint64_t id = 0;
+    auxPlaybackCallbackSpec spec{};
+    int repeats = 0;
+  } probe;
+  auxPlaybackBackend backend{};
+  backend.userdata = &probe;
+  backend.start = [](void* owner, uint64_t, AuxObj, int repeat, int, string&) {
+    static_cast<Probe*>(owner)->repeats = repeat;
+    return 1;
+  };
+  auto start = [](void* owner, uint64_t id, AuxObj audio, const auxPlaybackCallbackSpec& spec, string&) {
+    auto& p = *static_cast<Probe*>(owner);
+    p.id = id;
+    p.spec = spec;
+    return int(aux_is_audio(audio));
+  };
+  auto eval = [&](const string& expr) { return aux_eval(&s.ctx, expr, s.cfg, err) == 0; };
+  if (aux_install_playback_backend(s.ctx, backend) || !eval("x=silence(10)") ||
+      eval("p=play(x,20,\"playprobe\")") ||
+      aux_install_playback_backend(s.ctx, backend, nullptr, start) ||
+      !eval("q=play(x,3)") || probe.repeats != 3 ||
+      eval("p=play(x,0,\"playprobe\")") || eval("p=play(x,10,\"no_such_udf\")") ||
+      !eval("p=play(x,20,\"playprobe\",5)") || !probe.id ||
+      probe.spec.interval_ms != 20 || probe.spec.name != "playprobe") {
+    err = "Unexpected playback dispatch: " + err;
+    return false;
+  }
+  auxPlaybackCallbackPayload block;
+  block.sample_rate = 8000;
+  block.total = 5;
+  block.num_channels = 2;
+  map<uint64_t, AuxObj> graphics;
+  for (int count : {5, 2, 3}) {
+    block.interleaved.assign(2 * count, 0.25);
+    if (block.callback_index) block.position += count;
+    block.done = block.position == block.total;
+    if (aux_invoke_playback_callback(s.ctx, probe.id, probe.spec, block, graphics, err)) return false;
+    const auto fields = aux_get_struct(s.ctx, "p");
+    auto matches = [&](const string& field, double expected) {
+      double value = 0;
+      auto it = fields.find(field);
+      return it != fields.end() && aux_copy_vector(it->second, &value, 1) == 1 && value == expected;
+    };
+    if (!matches("received", 5 + block.position) || !matches("last", block.position) ||
+        !matches("ended", block.done) || !graphics.empty()) {
+      err = "Playback output persistence, position or completion mismatch";
+      return false;
+    }
+    ++block.callback_index;
+  }
+  return true;
+}
+
 int main() {
   std::string err;
 
+  if (!case_playback_callback(err)) {
+    std::cerr << "FAIL: case_playback_callback: " << err << "\n";
+    return 1;
+  }
   if (!case_persistent_scalar_out_and_reset(err)) {
     std::cerr << "FAIL: case_persistent_scalar_out_and_reset: " << err << "\n";
     return 1;

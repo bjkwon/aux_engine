@@ -186,6 +186,7 @@ y = x @ ts;
 |---|---|---|
 | `play` | `play(aud)` | Play audio and return a playback handle. |
 | `play` | `play(aud, repeat)` | Play audio repeatedly. |
+| `play` | `play(aud, interval_ms, "callback_name"[, user])` | Play buffered audio with an observer UDF on supported backends. |
 | `play` | `play(handle, aud)` | Reuse/update playback through a handle. |
 | `pause` | `pause(handle)` | Pause playback or recording. |
 | `resume` | `resume(handle)` | Resume playback or recording. |
@@ -196,6 +197,30 @@ y = x @ ts;
 | `record` | `record(dev, dur, channels, block).callback` | Asynchronous recording with callback UDF. |
 
 For callback recording, `dur` may be `-1` for indefinite recording, `channels` is currently limited to `1` or `2`, and `block` must be positive. The suffix after the dot is the callback UDF name.
+
+For callback playback in auxlab2, use a positive integer interval in milliseconds.
+The UDF takes one input and retains its outputs between calls. Named outputs
+also appear as members of the returned playback handle. For example, save
+this UDF as `count_played.aux` and run `ph=play(x,33,"count_played")`.
+
+```aux
+function [seconds,finished] = count_played(in)
+seconds = in.position / in.?fs;
+finished = in.done;
+```
+
+| Input | Meaning |
+|---|---|
+| `in.?index` | Zero for setup, then increasing callback number |
+| `in.?fs` | Playback sample rate in Hz |
+| `in.?data` | Entire playback signal at setup, then newly processed audio since the last call |
+| `in.position`, `in.total` | Processed and total frames, counted per channel |
+| `in.done` | One on natural completion, zero otherwise |
+| `in.user` | Optional fourth argument, when supplied |
+
+Use the frame count for timing. Callback intervals can vary with GUI load.
+Pausing suspends updates. Stopping or replacing playback cancels the callback.
+The callback observes the output and cannot modify the samples being played.
 
 Playback handle members:
 
