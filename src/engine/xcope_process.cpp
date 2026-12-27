@@ -638,6 +638,8 @@ CVar* AuxScope::get_available_struct_item(const AstNode* plhs, const AstNode** p
 					channelWriteSel = wantRight ? 2 : 1;
 					continue;
 				}
+				if (ISAUDIO(pvarLHS->type()))
+					throw exception_etc(*this, plhs->alt, string("Cannot assign member .") + plhs->alt->str + " to an audio object.").raise();
 				if (plhs->alt->type==N_STRUCT && plhs->alt->alt && plhs->alt->alt->type == N_ARGS)
 					throw exception_etc(*this, plhs, string("Trying to index an undefined member variable .") + plhs->alt->str  + " on LHS").raise();
 				break;

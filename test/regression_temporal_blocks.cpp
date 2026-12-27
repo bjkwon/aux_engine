@@ -155,6 +155,20 @@ static bool case_blockat_and_channels(std::string& err) {
          mono_length_equals(s, "tail", 60, err);
 }
 
+static bool case_audio_member_assignment(std::string& err) {
+  Session s;
+  if (!s.ctx) { err = "aux_init failed"; return false; }
+  return eval_ok(s, "x=dc(.1s),st=[x;x],obj.signal=x", err) &&
+         eval_error(s, "x.?sec=[]", "Cannot assign member .?sec", err) &&
+         eval_error(s, "x.?sel=[]", "Cannot assign member .?sel", err) &&
+         eval_error(s, "x.label=1", "Cannot assign member .label", err) &&
+         eval_error(s, "obj.signal.label=1", "Cannot assign member .label", err) &&
+         eval_error(s, "st.label=1", "Cannot assign member .label", err) &&
+         mono_length_equals(s, "x", 100, err) &&
+         eval_ok(s, "st.left(1)=0,x(.075s~end)=[]", err) &&
+         mono_length_equals(s, "x", 75, err);
+}
+
 static bool case_errors_and_read_only(std::string& err) {
   Session s;
   if (!s.ctx) { err = "aux_init failed"; return false; }
@@ -261,6 +275,7 @@ int main() {
   const TestCase tests[] = {
     {"ordinal_and_suffix_composition", case_ordinal_and_suffix_composition},
     {"blockat_and_channels", case_blockat_and_channels},
+    {"audio_member_assignment", case_audio_member_assignment},
     {"errors_and_read_only", case_errors_and_read_only},
     {"overlapping_blocks", case_overlapping_blocks},
     {"adjacent_chains_dissolve", case_adjacent_chains_dissolve},

@@ -3,6 +3,7 @@
 #include <set>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include "AuxScope.h"
 #include "AuxScope_exception.h"
 #include "AuxeVersion.h"
@@ -2061,24 +2062,30 @@ AstNode* AuxScope::ReadUDF(string& emsg, const string& udf_filename)
 		if (jt != udf_finder->second.local.end())
 			return jt->second.uxtree;
 	}
-	// If this was set ad-hoc, just grab it from pEnv->udf and return
-	udf_finder = pEnv->udf.find(udf_filename);
-	if (udf_finder != pEnv->udf.end()) {
-		return udf_finder->second.uxtree;
-	}
-
-	//Search for the file
+	// Reopen the original file, even if the working directory or search path changed.
 	string fullpath;
-	FILE* auxfile = fopen_from_path(udf_filename, "aux", fullpath);
-	if (!auxfile)
-	{ //if not found, it shoulbe be a built-in or local function, then return
-		if (pEnv->udf.find(udf_filename) == pEnv->udf.end())
-			return NULL;
-		else // file not found but it is not a local function.... what can it be?
-			return pEnv->udf[udf_filename].uxtree; // check
+	FILE* auxfile;
+	udf_finder = pEnv->udf.find(udf_filename);
+	if (udf_finder != pEnv->udf.end())
+	{
+		const auto& cached = udf_finder->second;
+		if (cached.sourcePath.empty())
+			return cached.uxtree;
+		// Recursive calls must use the same tree and local functions as their caller.
+		for (auto frame = this; frame; frame = frame->dad)
+			if (frame->u.t_func_base == cached.uxtree)
+				return cached.uxtree;
+		fullpath = cached.fullname;
+		auxfile = fopen(cached.sourcePath.c_str(), "rt");
+		if (!auxfile)
+			return cached.uxtree;
 	}
-	//file found
-	transform(fullpath.begin(), fullpath.end(), fullpath.begin(), ::tolower);
+	else
+	{
+		auxfile = fopen_from_path(udf_filename, "aux", fullpath);
+		if (!auxfile)
+			return NULL;
+	}
 	string filecontent;
 	if (GetFileText(auxfile, filecontent) <= 0)
 	{// File reading error or empty file
@@ -2095,9 +2102,7 @@ AstNode* AuxScope::ReadUDF(string& emsg, const string& udf_filename)
 	{ // if not, register or re-register the udf with the new content
 		if (!(pout = pEnv->checkin_udf(udf_filename, fullpath, filecontent, emsg)))
 		{ // parsing error in udf file
-			char buf[256];
-			sprintf(buf, " in %s", fullpath.c_str());
-			emsg += buf;
+			emsg += " in " + fullpath;
 			auto fd = pEnv->udf.find(udf_filename);
 			if (fd != pEnv->udf.end())
 				pEnv->udf.erase(fd);
@@ -2134,6 +2139,7 @@ AstNode* AuxScope::RegisterUDF(const AstNode* p, const char* fullfilename, const
 {
 	//Deregistering takes place during cleaning out of pEnv i.e., ~EngineRuntime()
 	string udf_filename = get_name_only(fullfilename);
+	transform(udf_filename.begin(), udf_filename.end(), udf_filename.begin(), ::tolower);
 	AstNode* pnode4Func = (AstNode*)((p->type == N_BLOCK) ? p->next : p);
 	string namefrompnode = pnode4Func->str;
 	transform(namefrompnode.begin(), namefrompnode.end(), namefrompnode.begin(), ::tolower);
@@ -2147,11 +2153,15 @@ AstNode* AuxScope::RegisterUDF(const AstNode* p, const char* fullfilename, const
 	vector<int> undefined;
 	auto vv = register_switch_cvars(pnode4Func->child->next->next, undefined);
 
-	pEnv->udf[udf_filename].uxtree = pnode4Func;
-	pEnv->udf[udf_filename].fullname = fullfilename;
-	pEnv->udf[udf_filename].content = filecontent.c_str();
-	pEnv->udf[udf_filename].switch_case = vv;
-	pEnv->udf[udf_filename].switch_case_undefined = undefined;
+	auto& entry = pEnv->udf[udf_filename];
+	if (entry.fullname != fullfilename || entry.sourcePath.empty())
+		entry.sourcePath = filesystem::absolute(fullfilename).string();
+	entry.uxtree = pnode4Func;
+	entry.fullname = fullfilename;
+	entry.local.clear();
+	entry.content = filecontent.c_str();
+	entry.switch_case = vv;
+	entry.switch_case_undefined = undefined;
 
 	for (AstNode* pp = pnode4Func->next; pp; pp = pp->next)
 	{// if one or more local functions exists
@@ -2161,9 +2171,9 @@ AstNode* AuxScope::RegisterUDF(const AstNode* p, const char* fullfilename, const
 		transform(namefrompnode.begin(), namefrompnode.end(), namefrompnode.begin(), ::tolower);
 		loc.fullname = fullfilename;
 		loc.content = "see base function for content";
-		pEnv->udf[udf_filename].local[namefrompnode] = loc;
+		entry.local[namefrompnode] = loc;
 	}
-	pEnv->udf[udf_filename].lines = stringSplit(pEnv->udf[udf_filename].content, "\n\r");
+	entry.lines = stringSplit(entry.content, "\n\r");
 	return pnode4Func;
 }
 
@@ -2233,6 +2243,12 @@ AstNode* EngineRuntime::checkin_udf(const string& udfname, const string& fullpat
 	if (udftree)
 	{
 		qscope.node = udftree;
+		auto fn = udftree->type == N_BLOCK ? udftree->next : udftree;
+		if (!fn || fn->type != T_FUNCTION)
+		{
+			emsg = "Expected a function declaration";
+			return NULL;
+		}
 		pout = qscope.RegisterUDF(qscope.node, fullpath.c_str(), filecontent);
 		// The following should be after all the throws. Otherwise, the UDF AST will be dangling.
 		// To prevent de-allocation of the AST of the UDF when qscope goes out of AuxScope.
@@ -3125,6 +3141,7 @@ UDF& UDF::operator=(const UDF& rhs)
 	{
 		uxtree = rhs.uxtree;
 		fullname = rhs.fullname;
+		sourcePath = rhs.sourcePath;
 		content = rhs.content;
 		DebugBreaks = rhs.DebugBreaks;
 		newrecruit = rhs.newrecruit;

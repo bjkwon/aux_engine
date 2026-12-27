@@ -71,6 +71,7 @@ class UDF
 public:
 	AstNode* uxtree; // the syntax tree for the content of the UDF; begining with T_FUNCTION
 	string fullname;
+	string sourcePath; // Absolute file path for reloads. fullname may be cwd-relative.
 	string content;
 	vector<int> DebugBreaks;
 	vector<string> source;

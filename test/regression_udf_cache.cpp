@@ -80,9 +80,26 @@ static bool eval_expect(Session& s, const std::string& cmd, const std::string& v
   return true;
 }
 
+static bool check_reload(Session& s, const fs::path& file) {
+  // A same-size edit must be visible immediately, even with the old modification time.
+  const auto timestamp = fs::last_write_time(file);
+  const std::string edited = "function out = cachefn\nout = 7\n";
+  if (!write_file(file, edited, s.err)) return false;
+  fs::last_write_time(file, timestamp);
+  if (!eval_expect(s, "r = cachefn()", "r", 7.0)) return false;
+
+  if (!write_file(file, "function out = cachefn\nout = (\n", s.err)) return false;
+  std::string preview;
+  if (aux_eval(&s.ctx, "r = cachefn()", s.cfg, preview) == static_cast<int>(auxEvalStatus::AUX_EVAL_OK)) {
+    s.err = "Invalid edits should report an error instead of running cached code.";
+    return false;
+  }
+  return write_file(file, edited, s.err) && eval_expect(s, "r = cachefn()", "r", 7.0);
+}
+
 static bool run(std::string& err) {
   const fs::path root = fs::temp_directory_path() / "auxe_regression_udf_cache";
-  const fs::path dirA = root / "a";
+  const fs::path dirA = root / "MixedCase";
   const fs::path dirB = root / "b";
   std::error_code ec;
   fs::remove_all(root, ec);
@@ -114,9 +131,11 @@ static bool run(std::string& err) {
         err = "aux_list_udfs did not report cachefn.";
       } else if (fs::path(it->second).has_parent_path()) {
         err = "Expected cwd-relative path for cachefn, got " + it->second;
+      } else if (!check_reload(s, dirA / "cachefn.aux")) {
+        err = "Saved edits should take effect on the next call: " + s.err;
       } else {
         fs::current_path(dirB);
-        if (!eval_expect(s, "r = cachefn()", "r", 1.0)) {
+        if (!eval_expect(s, "r = cachefn()", "r", 7.0)) {
           err = "Cached UDF should survive a directory change until forgotten: " + s.err;
         } else if (aux_forget_udf(s.ctx, "CacheFn") != 0) {
           err = "aux_forget_udf(CacheFn) should succeed (case-insensitive).";
