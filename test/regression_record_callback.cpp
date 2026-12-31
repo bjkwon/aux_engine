@@ -361,6 +361,58 @@ static bool case_reserved_output_name_rejected(std::string& err) {
   return true;
 }
 
+static bool case_playback_devices(std::string& err) {
+  Session s("playback_devices");
+  if (!s.ok()) { err = s.err; return false; }
+  if (!write_file(s.dir / "playmethods.aux",
+                  "function h = playmethods(x,d)\n"
+                  "a=x.play;\n"
+                  "b=x.play();\n"
+                  "h=play(d,x,2);\n", err) || !define_register(s, "playmethods")) return false;
+  struct Probe {
+    uint64_t id = 0;
+    int repeat = 0;
+    int device = -1;
+    int reuse = 0;
+  } probe;
+  auxPlaybackBackend backend{};
+  backend.userdata = &probe;
+  backend.start = [](void* owner, uint64_t id, AuxObj audio, int repeat, int reuse, string&) {
+    *static_cast<Probe*>(owner) = {id, repeat, -1, reuse};
+    return int(aux_is_audio(audio));
+  };
+  auto deviceStart = [](void* owner, uint64_t id, AuxObj audio, int repeat, int device, string& msg) {
+    if (device > 2) { msg = "unknown output"; return 0; }
+    *static_cast<Probe*>(owner) = {id, repeat, device, 0};
+    return int(aux_is_audio(audio));
+  };
+  auto check = [&](const string& expr, bool success = true) {
+    string preview;
+    if ((aux_eval(&s.ctx, expr, s.cfg, preview) == 0) == success) return true;
+    err = expr + " returned " + preview;
+    return false;
+  };
+  if (aux_install_playback_backend(s.ctx, backend) || !check("x=silence(100)") ||
+      !check("play(0,x)") || !check("play(1,x)", false) ||
+      aux_install_playback_backend(s.ctx, backend, nullptr, nullptr, deviceStart) ||
+      !check("playmethods(x,1)") || probe.device != 1 || probe.repeat != 2 ||
+      !check("x.play") || probe.repeat != 1 || !check("x.play()") || probe.repeat != 1 ||
+      !check("x.play(3)") || probe.repeat != 3 || probe.device != -1 ||
+      !check("play(0,x)") || probe.device != 0 || !check("play(1,x)") || probe.device != 1 ||
+      probe.repeat != 1 || !check("h=play(2,x,4)") || probe.device != 2 || probe.repeat != 4)
+    return false;
+  const auto id = probe.id;
+  if (!check("h.play()", false) || !check("h.play(x)") || probe.id != id || !probe.reuse ||
+      !check("play(h,x,2)") || probe.id != id || probe.repeat != 2 || !probe.reuse ||
+      !check("play([1 2],x)", false) || !check("play(1,2)", false) ||
+      !check("play(-1,x)", false) || !check("play(1.5,x)", false) ||
+      !check("play(1,x,0)", false) || !check("play(1,x,1.5)", false) ||
+      !check("play(3,x)", false) || probe.id != id ||
+      aux_install_playback_backend(s.ctx, backend) || !check("play(1,x)", false))
+    return false;
+  return true;
+}
+
 static bool case_playback_callback(std::string& err) {
   Session s("playback");
   if (!s.ok()) { err = s.err; return false; }
@@ -474,6 +526,10 @@ int main() {
 
   if (!case_record_reassignment(err)) {
     std::cerr << "FAIL: case_record_reassignment: " << err << "\n";
+    return 1;
+  }
+  if (!case_playback_devices(err)) {
+    std::cerr << "FAIL: case_playback_devices: " << err << "\n";
     return 1;
   }
   if (!case_playback_callback(err)) {

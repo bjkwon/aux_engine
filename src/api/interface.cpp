@@ -1602,6 +1602,12 @@ int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& back
 int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend,
     auxStreamStartHook stream_start, auxPlaybackCallbackStartHook callback_start)
 {
+    return aux_install_playback_backend(ctx, backend, stream_start, callback_start, nullptr);
+}
+
+int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& backend,
+    auxStreamStartHook stream_start, auxPlaybackCallbackStartHook callback_start, auxPlaybackDeviceStartHook device_start)
+{
     AuxScope* frame = reinterpret_cast<AuxScope*>(ctx);
     if (!ctx || !frame->pEnv) {
         return 1;
@@ -1612,6 +1618,7 @@ int aux_install_playback_backend(auxContext* ctx, const auxPlaybackBackend& back
     frame->pEnv->playback_backend = backend;
     frame->pEnv->stream_start = stream_start;
     frame->pEnv->callback_start = callback_start;
+    frame->pEnv->device_start = device_start;
     return 0;
 }
 
@@ -1624,6 +1631,7 @@ int aux_clear_playback_backend(auxContext* ctx)
     frame->pEnv->playback_backend = auxPlaybackBackend{};
     frame->pEnv->stream_start = nullptr;
     frame->pEnv->callback_start = nullptr;
+    frame->pEnv->device_start = nullptr;
     return 0;
 }
 

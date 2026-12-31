@@ -612,6 +612,15 @@ Repeat playback:
 ph = play(x, 3);
 ```
 
+To select an output, put its numeric ID first. In auxlab2, run `#audiooutputs` in the console to find the current IDs. ID `0` selects the default. Other IDs require a frontend that supports device selection.
+
+```aux
+ph = play(2, x);     // Once on output 2
+ph = play(2, x, 3);  // Three times on output 2
+```
+
+The method forms `x.play` and `x.play()` both mean `play(x)`. The argument in `x.play(2)` is a repeat count. To queue more audio on an active buffered session, use `ph.play(x)` or `ph.play(x, 2)`. A handle requires an audio argument, so `ph.play()` is invalid.
+
 Control playback:
 
 ```aux

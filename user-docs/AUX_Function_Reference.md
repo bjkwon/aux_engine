@@ -186,6 +186,8 @@ y = x @ ts;
 |---|---|---|
 | `play` | `play(aud)` | Play audio and return a playback handle. |
 | `play` | `play(aud, repeat)` | Play audio repeatedly. |
+| `play` | `play(deviceID, aud[, repeat])` | Play on the selected output. Zero selects the default. Nonzero IDs require frontend support. |
+| `play` | `aud.play`, `aud.play()`, `aud.play(repeat)` | Start playback on the default output. |
 | `play` | `play(aud, interval_ms, "callback_name"[, user])` | Play buffered audio with an observer UDF on supported backends. |
 | `play` | `play(handle, aud)` | Reuse/update playback through a handle. |
 | `pause` | `pause(handle)` | Pause playback or recording. |

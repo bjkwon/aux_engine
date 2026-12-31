@@ -204,6 +204,7 @@ public:
 	auxPlaybackBackend playback_backend;
 	auxStreamStartHook stream_start = nullptr;
 	auxPlaybackCallbackStartHook callback_start = nullptr;
+	auxPlaybackDeviceStartHook device_start = nullptr;
 	map<string, NativeModuleFunction> native_module_functions;
 	map<string, string> native_module_aliases;
 	map<string, NativeModuleHandle> native_modules;

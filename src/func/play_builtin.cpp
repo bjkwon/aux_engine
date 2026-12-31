@@ -1,6 +1,7 @@
 #include "functions_common.h"
 
 #include <atomic>
+#include <limits>
 
 namespace {
 
@@ -9,7 +10,7 @@ Cfunction make_play_builtin(fGate fp)
 	Cfunction ft;
 	ft.func = fp;
 	ft.alwaysstatic = false;
-	ft.desc_arg_req = { "audio_or_handle" };
+	ft.desc_arg_req = { "audio_or_handle_or_device_id" };
 	ft.desc_arg_opt = { "audio_or_repeat", "repeat_or_callback", "user" };
 	ft.defaultarg = { CVar(1.), CVar(1.), CVar() };
 	for (int i = 0; i < 4; ++i)
@@ -55,7 +56,7 @@ int parse_repeat_count(const CVar& value)
 	if (!ISSCALARG(value.type()))
 		return -1;
 	const double rounded = std::round(value.value());
-	if (rounded < 1.0 || std::fabs(value.value() - rounded) > 1e-9)
+	if (!std::isfinite(rounded) || rounded > std::numeric_limits<int>::max() || rounded < 1.0 || std::fabs(value.value() - rounded) > 1e-9)
 		return -1;
 	return static_cast<int>(rounded);
 }
@@ -203,7 +204,7 @@ Cfunction set_builtin_function_stop_pause_resume(fGate fp)
 }
 
 static void start_playback(AuxScope* past, const AstNode* call, const CVar& audio,
-                           uint64_t handle_id, int repeat, bool reuse)
+                           uint64_t handle_id, int repeat, bool reuse, int device_id = -1)
 {
 	if (!past->pEnv->playback_backend.start)
 		throw exception_etc(*past, call, "Audio playback backend not available in this frontend.").raise();
@@ -217,13 +218,14 @@ static void start_playback(AuxScope* past, const AstNode* call, const CVar& audi
     }
 
 	string err;
-	const int ok = past->pEnv->playback_backend.start(
-		past->pEnv->playback_backend.userdata,
-		handle_id,
-		reinterpret_cast<AuxObj>(&audio),
-		repeat,
-		reuse,
-		err);
+	const auto& backend = past->pEnv->playback_backend;
+	const auto object = reinterpret_cast<AuxObj>(&audio);
+	const auto device_start = past->pEnv->device_start;
+	const int ok = device_id >= 0 && device_start
+		? device_start(backend.userdata, handle_id, object, repeat, device_id, err)
+		: backend.start(backend.userdata, handle_id, object, repeat, reuse, err);
+	if (!ok && device_id >= 0)
+		throw exception_etc(*past, call, err.empty() ? "Could not start playback on requested output." : err).raise();
 	if (ok == 0) {
 		past->Sig.Reset(1);
 		past->Sig.SetValue(-1.);
@@ -273,8 +275,28 @@ void _play(AuxScope* past, const AstNode* pnode, const vector<CVar>& args)
 	int actualCount = 0;
 	for (const AstNode* an = first_arg_node(pnode); an; an = an->next)
 		++actualCount;
-	if (actualCount <= 0 || actualCount > 4)
+	if ((actualCount == 0 && !parsed_ok) || actualCount > 4)
 		throw exception_etc(*past, pnode, "play() requires an audio object.").raise();
+
+	// Only function calls accept a leading device ID. Handles also carry a
+	// numeric value, so require a plain real scalar and audio in position two.
+	if (pnode && pnode->type != N_STRUCT && (actualCount == 2 || actualCount == 3) &&
+		!is_playback_handle(past->Sig) && args.size() >= static_cast<size_t>(actualCount - 1) &&
+		is_audio_value(args[0])) {
+		if (past->Sig.type() != TYPEBIT_REAL + 1)
+			throw exception_etc(*past, pnode, "Output device ID must be a real scalar.").raise();
+		const double id = past->Sig.value();
+		if (!(id >= 0 && id <= std::numeric_limits<int>::max()) || std::floor(id) != id)
+			throw exception_etc(*past, pnode, "Output device ID must be a nonnegative integer.").raise();
+		if (id > 0 && !past->pEnv->device_start)
+			throw exception_etc(*past, pnode, "Output device selection is unavailable in this frontend.").raise();
+		const int repeat = actualCount == 3 ? parse_repeat_count(args[1]) : 1;
+		if (repeat < 1 || (actualCount == 3 && args[1].type() != TYPEBIT_REAL + 1))
+			throw exception_etc(*past, pnode, "repeat must be a positive integer.").raise();
+		const CVar audio = args[0];
+		start_playback(past, pnode, audio, next_playback_handle_id(), repeat, false, static_cast<int>(id));
+		return;
+	}
 
 	// The third argument is numeric in the existing play(handle,audio,repeat) form.
 	if (actualCount >= 3 && is_audio_value(past->Sig) && args.size() >= static_cast<size_t>(actualCount - 1) && args[1].IsString()) {

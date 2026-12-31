@@ -341,6 +341,12 @@ struct auxPlaybackCallbackSpec {
 AUXE_API std::shared_ptr<auxPlaybackCallbackState> aux_create_playback_callback(AuxObj user = nullptr);
 using auxPlaybackCallbackStartHook = int(*)(void*, uint64_t, AuxObj, const auxPlaybackCallbackSpec&, string& error);
 AUXE_API int aux_install_playback_backend(auxContext*, const auxPlaybackBackend&, auxStreamStartHook, auxPlaybackCallbackStartHook);
+// Optional output selection for new sessions. ID 0 denotes the default output.
+// Reusing a handle goes through the original start hook on the existing session.
+using auxPlaybackDeviceStartHook = int(*)(void* userdata, uint64_t handle_id, AuxObj object,
+                                        int repeat_count, int device_id, string& errstr);
+AUXE_API int aux_install_playback_backend(auxContext*, const auxPlaybackBackend&, auxStreamStartHook,
+                                          auxPlaybackCallbackStartHook, auxPlaybackDeviceStartHook);
 struct auxPlaybackCallbackPayload : auxRecordCallbackPayload {
     int position = 0; // processed frames, exclusive
     int total = 0;
