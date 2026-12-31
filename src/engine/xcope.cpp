@@ -1016,12 +1016,16 @@ static AstNode* get_next_parsible_node(AstNode* pn)
 	return pn->alt;
 }
 
-static bool is_async_record_callback_suffix(const AstNode* pn)
+// The record builtin consumes the callback name. Do not dispatch it again as
+// a method on the newly returned recording handle.
+static AstNode* record_callback_suffix(AstNode* pn)
 {
-	if (!pn) return false;
-	if (pn->type != N_STRUCT) return false;
-	if (!pn->str || strcmp(pn->str, "record") != 0) return false;
-	return pn->alt && pn->alt->type == N_STRUCT;
+	if (!pn->str || strcmp(pn->str, "record") != 0) return nullptr;
+	if (pn->type == T_ID && pn->alt && pn->alt->type == N_ARGS)
+		pn = pn->alt;
+	else if (pn->type != N_STRUCT)
+		return nullptr;
+	return pn->alt && pn->alt->type == N_STRUCT ? pn->alt : nullptr;
 }
 
 static bool is_channel_selector_suffix(const AstNode* pn)
@@ -1397,10 +1401,10 @@ AstNode* AuxScope::read_node(CVar** psigBase, AstNode* ptree)
 		// if a function call follows N_ARGS, skip it for next_parsible_node
 		if (!channelSelectorIndex && ptree->alt)
 		{
-			if (ptree->alt->type == N_ARGS || ptree->alt->type == N_HOOK)
+			if (auto* callback = record_callback_suffix(ptree))
+				ptree = callback;
+			else if (ptree->alt->type == N_ARGS || ptree->alt->type == N_HOOK)
 				ptree = ptree->alt; // to skip N_ARGS
-			else if (is_async_record_callback_suffix(ptree))
-				ptree = ptree->alt; // record(...).callback is fully consumed by the builtin
 		}
 	}
 	else if (ptree->type == N_ARGS)

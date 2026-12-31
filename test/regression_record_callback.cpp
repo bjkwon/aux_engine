@@ -428,9 +428,54 @@ static bool case_playback_callback(std::string& err) {
   return true;
 }
 
+static bool case_record_reassignment(std::string& err) {
+  Session s("case_record_reassignment");
+  if (!s.ok()) { err = s.err; return false; }
+  if (!write_file(s.dir / "recprobe.aux", "function level=recprobe(in)\nlevel=in.?index\n", err))
+    return false;
+
+  struct Probe {
+    Session& session;
+    uint64_t id = 0;
+  } probe{s};
+  auxPlaybackBackend backend{};
+  backend.userdata = &probe;
+  backend.start = [](void*, uint64_t, AuxObj, int, int, string&) { return 1; };
+  backend.record_async_start = [](void* owner, uint64_t id, const auxAsyncRecordSpec& spec, string& error) {
+    // The GUI reloads the callback while aux_eval is still evaluating the assignment.
+    auto& p = *static_cast<Probe*>(owner);
+    p.id = id;
+    if (define_register(p.session, spec.callback_name)) return 1;
+    error = p.session.err;
+    return 0;
+  };
+  if (aux_install_playback_backend(s.ctx, backend)) return false;
+  for (int take = 0; take < 3; ++take) {
+    const auto previous = probe.id;
+    if (aux_eval(&s.ctx, "rh=record(0,2050,1,100).recprobe", s.cfg, err)) return false;
+    auto fields = aux_get_struct(s.ctx, "rh");
+    double id = 0;
+    if (previous == probe.id || !fields.count("id") ||
+        aux_copy_vector(fields.at("id"), &id, 1) != 1 || id != probe.id || aux_get_var(s.ctx, "recprobe")) {
+      err = "Expected a fresh recording handle assigned only to rh.";
+      return false;
+    }
+    err.clear();
+    if (!invoke_and_expect(s, probe.id, "recprobe", payload_for(0, 22050, 1, {}), "", err) ||
+        aux_attach_record_callback_outputs_to_handle(s.ctx, probe.id, probe.id) ||
+        aux_update_runtime_handle_members(s.ctx, probe.id, {{"active", 0.0}}) ||
+        aux_eval(&s.ctx, "saved=rh.level;", s.cfg, err)) return false;
+  }
+  return true;
+}
+
 int main() {
   std::string err;
 
+  if (!case_record_reassignment(err)) {
+    std::cerr << "FAIL: case_record_reassignment: " << err << "\n";
+    return 1;
+  }
   if (!case_playback_callback(err)) {
     std::cerr << "FAIL: case_playback_callback: " << err << "\n";
     return 1;

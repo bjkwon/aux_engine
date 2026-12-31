@@ -1408,24 +1408,21 @@ int aux_define_udf(auxContext* ctx, const string& udfname, const string& udfpath
         return 1;
     }
 
-    auto udftree = frame->makenodes(filecontent);
-    if (udftree)
-    {
-        frame->node = udftree;
-        AstNode* pout = frame->RegisterUDF(frame->node, fullpath.c_str(), filecontent);
-        // The following should be after all the throws. Otherwise, the UDF AST will be dangling.
-        // To prevent de-allocation of the AST of the UDF when qscope goes out of AuxScope.
-        if (frame->node->type == N_BLOCK)
-            frame->node->next = NULL;
-        else
-            frame->node = NULL;
-        return 0; // success
-    }
-    else {
-        errstr = "Error: UDF parsing failed. ";
-        errstr += frame->emsg;
+    // A backend can define a callback during aux_eval. makenodes releases the
+    // scope's previous tree, so the active command must keep its own scope.
+    AuxScope parser(frame->pEnv);
+    parser.node = parser.makenodes(filecontent);
+    if (!parser.node) {
+        errstr = "Error: UDF parsing failed. " + parser.emsg;
         return 1;
     }
+    parser.RegisterUDF(parser.node, fullpath.c_str(), filecontent);
+    // Registration takes ownership of the function tree, excluding its block wrapper.
+    if (parser.node->type == N_BLOCK)
+        parser.node->next = nullptr;
+    else
+        parser.node = nullptr;
+    return 0;
 }
 
 int aux_add_udfpath(auxContext* ctx, const string& udfpath)
