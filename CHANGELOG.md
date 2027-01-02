@@ -2,6 +2,25 @@
 
 This file records user-visible changes in each auxe release.
 
+## Unreleased
+
+### 2026-12-30 · Playback and recording
+
+- Added `play(deviceID, x)` and `play(deviceID, x, repeat)`. ID `0` selects the default output. A nonzero ID requires frontend support. In auxlab2, run `#audiooutputs` or `#audioinputs` at the console to look up the separate IDs for `play` and `record`. These queries belong to the frontend and cannot be called from a UDF.
+- Fixed `x.play` and `x.play()` for audio objects in the evaluator, including UDFs. Both mean `play(x)`. The number in `x.play(3)` or `play(x, 3)` remains a repeat count. A playback handle still requires audio to queue, as in `h.play(x)`. Use `h.resume()` to continue paused playback. Calling `h.play()` remains an error.
+- Fixed repeated assignments to the same recording variable when its callback UDF reloads. The engine parses the callback in a separate scope and consumes the callback suffix once, preserving the assignment in progress.
+
+### 2026-12-24–26 · Playback callbacks and UDFs
+
+- Added `play(x, interval_ms, "callback_name"[, user])` for buffered audio on supporting frontends. Each playback session retains its own callback outputs. See the [function reference](user-docs/AUX_Function_Reference.md) for the callback arguments.
+- Edited UDFs reload from their original paths. Assigning members such as `x.label` directly to an audio value now raises an error. Channel and time-range edits remain supported.
+
+### Embedding notes
+
+The five-argument `aux_install_playback_backend` overload accepts an optional `auxPlaybackDeviceStartHook`. Existing overloads still work. Without the hook, explicit ID `0` uses the original start hook and nonzero IDs report an error. Handle reuse continues through the original hook. The frontend owns device enumeration and routing.
+
+Regression coverage in [regression_record_callback.cpp](test/regression_record_callback.cpp) includes direct and UDF method calls, device IDs, repeats, handle reuse, callback dispatch, and recording reassignment.
+
 ## 2.7.0
 
 2026-11-23
